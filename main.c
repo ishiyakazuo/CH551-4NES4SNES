@@ -44,7 +44,7 @@ typedef unsigned char volatile UINT8V;
   };
 
   __code uint8_t ManuName[] = {
-      16, 0x03, 	// Length = 30 bytes, String Descriptor (0x03)
+      16, 0x03, 	// Length = 16 bytes, String Descriptor (0x03)
       'R', 0,
       'a', 0,
       'p', 0,
@@ -101,7 +101,8 @@ __code unsigned char ManuName[] = {
 #endif
 
 
-uint32_t millis, last;
+volatile uint32_t millis;
+uint32_t last;
 
 #define PORT1REG 0x90
 #define PORT2REG 0xA0
@@ -124,7 +125,8 @@ __xdata __at (0x0080) uint8_t  Ep1Buffer[64];
 __xdata __at (0x00C0) uint8_t  Ep2Buffer[64];
 __xdata __at (0x0100) uint8_t  Ep3Buffer[64];
 
-uint8_t SetupReq,SetupLen,Ready,SentFlag,UsbConfig;
+uint8_t SetupReq, SetupLen, UsbConfig;
+volatile uint8_t Ready, SentFlag;
 PUINT8  pDescr;
 USB_SETUP_REQ   SetupReqBuf;
 
@@ -135,14 +137,14 @@ void mTimer0Interrupt( void ) __interrupt (INT_NO_TMR0)
 	millis++;
 }
 
-#define	BIT0 (0X01)
-#define	BIT1 (0X02)
-#define	BIT2 (0X04)
-#define	BIT3 (0X08)
-#define	BIT4 (0X10)
-#define	BIT5 (0X20)
-#define	BIT6 (0X40)
-#define	BIT7 (0X80)
+#define	BIT0 (0x01)
+#define	BIT1 (0x02)
+#define	BIT2 (0x04)
+#define	BIT3 (0x08)
+#define	BIT4 (0x10)
+#define	BIT5 (0x20)
+#define	BIT6 (0x40)
+#define	BIT7 (0x80)
 
 #define UsbSetupBuf     ((PUSB_SETUP_REQ)Ep0Buffer)
 
@@ -163,35 +165,7 @@ __code uint8_t DevDesc[18] = {
 	0x01 // # of configurations
 };
 
-// Decoder ring for below descriptors
-/*
-9,          // sizeof(usbDescrInterface): length of descriptor in bytes
-0x04, // descriptor type
-0,          // index of this interface
-0,          // alternate setting for this interface
-1,   // endpoints excl 0: number of endpoint descriptors to follow
-3, // class
-0, // subclass
-0, // protocol
-1,          // string index for interface
-
-9,          // sizeof(usbDescrHID): length of descriptor in bytes
-0x21,   // descriptor type: HID
-0x11, 0x01, // BCD representation of HID version
-0x00,       // target country code
-0x01,       // number of HID Report (or other HID class) Descriptor infos to follow
-0x22,       // descriptor type: report
-REP_DESC_LEN, 0,  // total length of report descriptor
-
-7,          // sizeof(usbDescrEndpoint)
-5,  // descriptor type = endpoint
-0x81,       // IN endpoint number 1
-0x03,       // attrib: Interrupt endpoint
-16, 0,       // maximum packet size
-10, // in ms
-*/
 // poll interval of host in milliseconds
-
 #define POLL_INTERVAL 2
 
 #define CFG_DESC_LEN (9+((9+9+7)*NUM_GAMEPADS))
@@ -288,7 +262,7 @@ void USBDeviceInit()
     UEP3_CTRL = UEP_T_RES_NAK;  // Tell host we don't have anything (yet)
     UEP0_DMA = (uint16_t)Ep0Buffer;  // Set endpoint 0's DMA buffer to Ep0Buffer
 									 // (WARNING: Ep4Buffer is always set to Ep0Buffer+0x40)
-    UEP1_DMA = (uint16_t)Ep1Buffer;  // Set endpoint 1's DMA buffer to Ep3Buffer
+    UEP1_DMA = (uint16_t)Ep1Buffer;  // Set endpoint 1's DMA buffer to Ep1Buffer
     UEP4_1_MOD = bUEP1_TX_EN | bUEP4_TX_EN; // Set both endpoints 1 and 4 as IN endpoints
     UEP1_CTRL = UEP_T_RES_NAK; // Tell host we don't have anything (yet)
     UEP4_CTRL = UEP_T_RES_NAK; // Tell host we don't have anything (yet)
@@ -299,57 +273,66 @@ void USBDeviceInit()
 	USB_CTRL = bUC_DEV_PU_EN | bUC_INT_BUSY | bUC_DMA_EN;     // Start USB device and DMA,
 				// and automatically respond with NAK before interrupt flag is not cleared during interrupt
 	UDEV_CTRL |= bUD_PORT_EN;                                 // Enable USB port
-	USB_INT_FG = 0xFF;                                        // Clear all interrupt flags־
+	USB_INT_FG = 0xFF;                                        // Clear all interrupt flags
 	USB_INT_EN = bUIE_SUSPEND | bUIE_TRANSFER | bUIE_BUS_RST; // Enable suspend, transfer and bus reset interrupts
 	IE_USB = 1;
 }
 
 void Enp1IntIn( )
 {
-    memcpy( Ep1Buffer, HIDCtrl[0], GAMEPAD_XMIT_DATA_LEN);      // Copy the last generated data to the endpoint
-	if (SentFlag & 1)//if ((SentFlag & 0x11) == 0x11)
+	if (SentFlag & BIT0)
     {
+      IE_USB = 0;
+      SentFlag &= ~BIT0;
+      IE_USB = 1;
+      memcpy( Ep1Buffer, HIDCtrl[0], GAMEPAD_XMIT_DATA_LEN);      // Copy the last generated data to the endpoint
       UEP1_T_LEN = GAMEPAD_XMIT_DATA_LEN;                       // Let the Host know we have this many bytes to send
-      UEP1_CTRL = UEP1_CTRL & ~ MASK_UEP_T_RES | UEP_T_RES_ACK; // Enable acknowledgements
-	  SentFlag ^= 1;
+      UEP1_CTRL = (UEP1_CTRL & ~ MASK_UEP_T_RES) | UEP_T_RES_ACK; // Enable acknowledgements
     }
 }
 #if NUM_GAMEPADS > 1
 void Enp2IntIn( )
 {
-    memcpy( Ep2Buffer, HIDCtrl[1], GAMEPAD_XMIT_DATA_LEN);
-	if (SentFlag & 1)//if ((SentFlag & 0x21) == 0x21)
+	if (SentFlag & BIT1)
     {
+      IE_USB = 0;
+      SentFlag &= ~BIT1;
+      IE_USB = 1;
+      memcpy( Ep2Buffer, HIDCtrl[1], GAMEPAD_XMIT_DATA_LEN);
       UEP2_T_LEN = GAMEPAD_XMIT_DATA_LEN;
-      UEP2_CTRL = UEP2_CTRL & ~ MASK_UEP_T_RES | UEP_T_RES_ACK;
-	  SentFlag ^= 1;
+      UEP2_CTRL = (UEP2_CTRL & ~ MASK_UEP_T_RES) | UEP_T_RES_ACK;
     }
 }
 #endif
 #if NUM_GAMEPADS > 2
 void Enp3IntIn( )
 {
-    memcpy( Ep3Buffer, HIDCtrl[2], GAMEPAD_XMIT_DATA_LEN);
-	if (SentFlag & 1)//if ((SentFlag & 0x41) == 0x41)
+	if (SentFlag & BIT2)
     {
+        IE_USB = 0;
+        SentFlag &= ~BIT2;
+        IE_USB = 1;
+        memcpy( Ep3Buffer, HIDCtrl[2], GAMEPAD_XMIT_DATA_LEN);
         UEP3_T_LEN = GAMEPAD_XMIT_DATA_LEN;
-        UEP3_CTRL = UEP3_CTRL & ~ MASK_UEP_T_RES | UEP_T_RES_ACK;
-        SentFlag ^= 1;
+        UEP3_CTRL = (UEP3_CTRL & ~ MASK_UEP_T_RES) | UEP_T_RES_ACK;
     }
 }
 #endif
 #if NUM_GAMEPADS > 3
 void Enp4IntIn( )
 {
-    memcpy( Ep4Buffer, HIDCtrl[3], GAMEPAD_XMIT_DATA_LEN);
-	if (SentFlag & 1)//if ((SentFlag & 0x81) == 0x81)
+	if (SentFlag & BIT3)
     {
+        IE_USB = 0;
+        SentFlag &= ~BIT3;
+        IE_USB = 1;
+        memcpy( Ep4Buffer, HIDCtrl[3], GAMEPAD_XMIT_DATA_LEN);
         UEP4_T_LEN = GAMEPAD_XMIT_DATA_LEN;
-        UEP4_CTRL = UEP4_CTRL & ~ MASK_UEP_T_RES | UEP_T_RES_ACK;
-        SentFlag ^= 1;
+        UEP4_CTRL = (UEP4_CTRL & ~ MASK_UEP_T_RES) | UEP_T_RES_ACK;
     }
 }
 #endif
+
 void HIDValueHandle(int gamepadID)
 {
 	// Copy the freshest data to the endpoints and alert the Host.
@@ -396,41 +379,41 @@ void GamepadGetLatest()
 void DeviceInterrupt(void) __interrupt (INT_NO_USB)
 {
     uint8_t len = 0;
-    while(UIF_TRANSFER)                                                            // USB transfer complete flag־
+    while(UIF_TRANSFER)                                                            // USB transfer complete flag
     {
         switch (USB_INT_ST & (MASK_UIS_TOKEN | MASK_UIS_ENDP))
         {
         case UIS_TOKEN_IN | 4:                                                  // Endpoint 4 interrupt endpoint upload
-#if NUM_GAMEPADS > 3
-			SentFlag |= 0x81;														// Let the code know that no other interrupt endpoints are sending
-#endif
 			UEP4_T_LEN = 0;                                                     // Clear the length (don't send data)
-			UEP4_CTRL = UEP4_CTRL & ~ MASK_UEP_T_RES | UEP_T_RES_NAK;           // NACK requests
+			UEP4_CTRL = (UEP4_CTRL & ~ MASK_UEP_T_RES) | UEP_T_RES_NAK;         // NACK requests
 			UEP4_CTRL ^= bUEP_T_TOG;  // Toggle DATA0/DATA1 so that the next message we send is known to be fresh
 				// NOTE: Endpoint 4 on CH55x MUST toggle the DATA0/DATA1 -- it doesn't support auto-toggle.
+#if NUM_GAMEPADS > 3
+			SentFlag |= BIT3;														// Mark EP4 free for next packet
+#endif
 			break;
         case UIS_TOKEN_IN | 3:                                                  // Endpoint 3 interrupt endpoint upload
-#if NUM_GAMEPADS > 2
-			SentFlag |= 0x41;														// Let the code know that no other interrupt endpoints are sending
-#endif
 			UEP3_T_LEN = 0;
-			UEP3_CTRL = UEP3_CTRL & ~ MASK_UEP_T_RES | UEP_T_RES_NAK;
+			UEP3_CTRL = (UEP3_CTRL & ~ MASK_UEP_T_RES) | UEP_T_RES_NAK;
 			UEP3_CTRL ^= bUEP_T_TOG;  // Don't need to actually do this on Endpoints 1-3,
 				                      // but for consistency, I turned off auto-toggle.
+#if NUM_GAMEPADS > 2
+			SentFlag |= BIT2;														// Mark EP3 free for next packet
+#endif
 			break;
         case UIS_TOKEN_IN | 2:                                                  // Endpoint 2 interrupt endpoint upload
-#if NUM_GAMEPADS > 1
-			SentFlag |= 0x21;														// Let the code know that no other interrupt endpoints are sending
-#endif
 			UEP2_T_LEN = 0;
-			UEP2_CTRL = UEP2_CTRL & ~ MASK_UEP_T_RES | UEP_T_RES_NAK;
+			UEP2_CTRL = (UEP2_CTRL & ~ MASK_UEP_T_RES) | UEP_T_RES_NAK;
 			UEP2_CTRL ^= bUEP_T_TOG;
+#if NUM_GAMEPADS > 1
+			SentFlag |= BIT1;														// Mark EP2 free for next packet
+#endif
 			break;
         case UIS_TOKEN_IN | 1:                                                  // Endpoint 1 interrupt endpoint upload
-			SentFlag |= 0x11;														// Let the code know that no other interrupt endpoints are sending
 			UEP1_T_LEN = 0;
-			UEP1_CTRL = UEP1_CTRL & ~ MASK_UEP_T_RES | UEP_T_RES_NAK;
+			UEP1_CTRL = (UEP1_CTRL & ~ MASK_UEP_T_RES) | UEP_T_RES_NAK;
 			UEP1_CTRL ^= bUEP_T_TOG;
+			SentFlag |= BIT0;														// Mark EP1 free for next packet
 			break;
         case UIS_TOKEN_SETUP | 0:                                                // Setup transaction
             len = USB_RX_LEN;
@@ -532,6 +515,11 @@ void DeviceInterrupt(void) __interrupt (INT_NO_USB)
                         break;
                     case USB_SET_CONFIGURATION:
                         UsbConfig = UsbSetupBuf->wValueL;
+                        if (UsbConfig)
+                        {
+                            SentFlag = 0x0F;
+                            Ready = 1;
+                        }
                         break;
                     case 0x0A:
                         break;
@@ -541,30 +529,30 @@ void DeviceInterrupt(void) __interrupt (INT_NO_USB)
                             switch( UsbSetupBuf->wIndexL )
 							{
 								case 0x84:
-									UEP4_CTRL = UEP4_CTRL & ~ ( bUEP_T_TOG | MASK_UEP_T_RES ) | UEP_T_RES_NAK;
-                                    //SentFlag |= (0x80);
+									UEP4_CTRL = (UEP4_CTRL & ~ ( bUEP_T_TOG | MASK_UEP_T_RES )) | UEP_T_RES_NAK;
+                                    SentFlag |= BIT3;
 									break;
 								case 0x83:
-									UEP3_CTRL = UEP3_CTRL & ~ ( bUEP_T_TOG | MASK_UEP_T_RES ) | UEP_T_RES_NAK;
-                                    //SentFlag |= (0x40);
+									UEP3_CTRL = (UEP3_CTRL & ~ ( bUEP_T_TOG | MASK_UEP_T_RES )) | UEP_T_RES_NAK;
+                                    SentFlag |= BIT2;
 									break;
 								case 0x82:
-									UEP2_CTRL = UEP2_CTRL & ~ ( bUEP_T_TOG | MASK_UEP_T_RES ) | UEP_T_RES_NAK;
-                                    //SentFlag |= (0x20);
+									UEP2_CTRL = (UEP2_CTRL & ~ ( bUEP_T_TOG | MASK_UEP_T_RES )) | UEP_T_RES_NAK;
+                                    SentFlag |= BIT1;
 									break;
 								case 0x81:
-									UEP1_CTRL = UEP1_CTRL & ~ ( bUEP_T_TOG | MASK_UEP_T_RES ) | UEP_T_RES_NAK;
-                                    //SentFlag |= (0x10);
+									UEP1_CTRL = (UEP1_CTRL & ~ ( bUEP_T_TOG | MASK_UEP_T_RES )) | UEP_T_RES_NAK;
+                                    SentFlag |= BIT0;
 									break;
 								case 0x01:
-									UEP1_CTRL = UEP1_CTRL & ~ ( bUEP_R_TOG | MASK_UEP_R_RES ) | UEP_R_RES_ACK;
+									UEP1_CTRL = (UEP1_CTRL & ~ ( bUEP_R_TOG | MASK_UEP_R_RES )) | UEP_R_RES_ACK;
 									break;
 								default:
 									len = 0xFF; // Unsupported endpoint
 									break;
                             }
                         }
-                        if ( ( UsbSetupBuf->bRequestType & USB_REQ_RECIP_MASK ) == USB_REQ_RECIP_DEVICE )
+                        else if ( ( UsbSetupBuf->bRequestType & USB_REQ_RECIP_MASK ) == USB_REQ_RECIP_DEVICE )
                         {
 							break;
                         }
@@ -599,20 +587,20 @@ void DeviceInterrupt(void) __interrupt (INT_NO_USB)
                                 switch( ( ( uint16_t )UsbSetupBuf->wIndexH << 8 ) | UsbSetupBuf->wIndexL )
                                 {
 									case 0x84:
-										UEP4_CTRL = UEP4_CTRL & (~bUEP_T_TOG) | UEP_T_RES_STALL; // EP4 IN STALL
-                                        //SentFlag &= ~(0x80);
+										UEP4_CTRL = (UEP4_CTRL & (~bUEP_T_TOG)) | UEP_T_RES_STALL; // EP4 IN STALL
+                                        SentFlag &= ~BIT3;
 										break;
 									case 0x83:
-										UEP3_CTRL = UEP3_CTRL & (~bUEP_T_TOG) | UEP_T_RES_STALL; // EP3 IN STALL
-                                        //SentFlag &= ~(0x40);
+										UEP3_CTRL = (UEP3_CTRL & (~bUEP_T_TOG)) | UEP_T_RES_STALL; // EP3 IN STALL
+                                        SentFlag &= ~BIT2;
 										break;
 									case 0x82:
-										UEP2_CTRL = UEP2_CTRL & (~bUEP_T_TOG) | UEP_T_RES_STALL; // EP2 IN STALL
-                                        //SentFlag &= ~(0x20);
+										UEP2_CTRL = (UEP2_CTRL & (~bUEP_T_TOG)) | UEP_T_RES_STALL; // EP2 IN STALL
+                                        SentFlag &= ~BIT1;
 										break;
 									case 0x81:
-										UEP1_CTRL = UEP1_CTRL & (~bUEP_T_TOG) | UEP_T_RES_STALL; // EP1 IN STALL
-                                        //SentFlag &= ~(0x10);
+										UEP1_CTRL = (UEP1_CTRL & (~bUEP_T_TOG)) | UEP_T_RES_STALL; // EP1 IN STALL
+                                        SentFlag &= ~BIT0;
 										break;
 									default:
 										len = 0xFF; // Operation failed
@@ -708,6 +696,8 @@ void DeviceInterrupt(void) __interrupt (INT_NO_USB)
         UEP3_CTRL = UEP_T_RES_NAK;
         UEP4_CTRL = UEP_T_RES_NAK;
         USB_DEV_AD = 0x00;
+        SentFlag = 0x0F;
+        Ready = 0;
         UIF_SUSPEND = 0;
         UIF_TRANSFER = 0;
         UIF_BUS_RST = 0;                                                 // Write 0 to clear interrupt
@@ -724,13 +714,13 @@ void DeviceInterrupt(void) __interrupt (INT_NO_USB)
     }
 }
 
-main()
+void main(void)
 {
     int i;
     CfgFsys( );
     mDelaymS(5);
     mInitSTDIO( );
-	SentFlag = 1;
+	SentFlag = 0x0F;
     USBDeviceInit();
 
 	// Put the I/O in a known state
@@ -762,13 +752,5 @@ main()
 			last = millis;
 		}
         GamepadGetLatest(); // Always get fresh data from the gamepads, because the fresher, the better!
-		/*
-        if(Ready)
-        {
-            HIDValueHandle(i); // Send it to the Host if the host wants it
-        }
-        i++;
-        i %= NUM_GAMEPADS;
-		*/
     }
 }

@@ -24,19 +24,19 @@ I didn't realize the original was on Github when I started this, which is why th
 
 # Pinout / "Schematic" (PSX version)
                    Pin 1 
-    (Command) P3.2 - o     - 3.3V (connect to GND via 0.1uF)
-    (ATT #1)  P1.4 -       - 5.0V (connect to USB VBUS, connect to GND via 0.1uF)
+    (Command) P3.2 - o     - 3.3V (connect to a 3.3V LDO such as AMS1117-3.3, connect to GND via 0.1uF)
+    (ATT #1)  P1.4 -       - 3.3V (connect to a 3.3V LDO such as AMS1117-3.3, connect to GND via 0.1uF)
     (ATT #2)  P1.5 -       - GND  (to USB GND)
     (ATT #3)  P1.6 -       - USB D-
     (ATT #4)  P1.7 -       - USB D+
              Reset -       - P3.4
     (Data)    P3.1 -       - P3.3 (Clock)
     (LED)     P3.0 -       - P1.1 (ACK)
-- For this version, this assumes that whatever PlayStation controllers are being used are okay with +5V logic throughout.  I believe it may be safer to add a +3.3V regulator and tie both pins 15 and 16 to it (with appropriate decoupling).
+- I strongly recommend powering everything from a 3.3V LDO for PSX/PS2 controller use.
 
 # Why?
 Many reasons:
-- CH551 is insanely cheap.  The chip is less than USD$0.25 in small quantities.
+- CH551 is insanely cheap.  The chip is less than USD$0.25 in small quantities. (Update: In 2026 it's about double that...)
 - Way fewer parts!  Only 2 decoupling caps and a USB connector, makes it way easier to build!
 - It supports hardware 12Mbps USB (no V-USB hackery at 1.5Mbps).  This means faster response times, as the poll interval can be set as low as 1ms!
 - It has hardware support for 4 interrupt IN endpoints, and can be configured to look like 4 different controllers to all sorts of devices.
@@ -58,12 +58,15 @@ You're right!  But I originally built my 4NES4SNES variant to support 12 buttons
 
 # Current Status (NES/SNES)
 - It works!  SNES controller support tested on actual hardware as of 2020/02/09.
-- NOTE: If downloaded prior to 2020/02/16, there was an issue with Windows PCs detecting it properly.  New version fixes this.
-- NOTE #2 (Updated 2021/04/11): Apparently this doesn't work reliably with multiple NES/SNES pads.  It works perfectly with a single enabled, but with varying success for multiple controllers.  The current code works OK in Linux (tested in Retropie and Linux Mint 20), but not as well in Windows 10.
+- **NOTE**: If downloaded prior to 2020/02/16, there was an issue with Windows PCs detecting it properly.  New version fixes this.
+- **NOTE #2** (Updated 2021/04/11): Apparently this doesn't work reliably with multiple NES/SNES pads.  It works perfectly with a single enabled, but with varying success for multiple controllers.  The current code works OK in Linux (tested in Retropie and Linux Mint 20), but not as well in Windows 10.
+- **NOTE #3** (Updated 2026/12/25): I resorted to AI to point out my issues in the current code, after years of coming back to the code, making changes, and not finding anything that worked better.  I haven't had a chance to test this on real HW yet but the explanation and code changes seem plausible.  I know some people are very much against the use of AI code, so I made a branch.
 
 # Current Status (PlayStation)
 - DualShock and DualShock 2 work, with some caveats:
   - L2/R2 analog function doesn't yet work
+    - **UPDATE**: The AI model made some changes on this -- it may be working now
   - Analog mode won't turn off, even if you press the button (code always expects analog mode anyway, so this doesn't hurt anything).
+    - **UPDATE**: The AI model found an explanation for this -- apparently I was just blasting analog on messages every command set, rather than once upon connect.  Whoops.
 - Original digital pad is still untested.
-- Same note from 2021/04/11 applies as the NES/SNES one -- doesn't really work with multiple controllers in all cases, even if it reports them.
+- Same notes from 2021/04/11 and 2026/12/25 applies as the NES/SNES one -- multiple controllers are untested but should hopefully work now.

@@ -1,7 +1,7 @@
 /* Name: fourplay.c
  * Project: Multiple PSX to USB converter
  * Author: Jeff Stenhouse (structured around Raphael Assenat's 4nes4snes code)
- * Copyright: (C) 2020 Jeff Stenhouse
+ * Copyright: (C) 2026 Jeff Stenhouse
  * License: GPLv2
  * Tabsize: 4
  */
@@ -63,12 +63,10 @@ SBIT(CHIPSEL4_SIG, PORT1REG, CHIPSEL4_PIN);
 #define PSX_CMD_HIGH()   CMD_SIG = 1
 
 #define PSX_GET_DATA()	DATA_SIG
-#define PSX_GET_ACK()	DATA_SIG
+#define PSX_GET_ACK()	ACK_SIG
 
 #define SET_CHIP_SEL_LOW(a)  P1 &= ~(1 << (CHIPSEL1_PIN+a))
 #define SET_CHIP_SEL_HIGH(a) P1 |= (1 << (CHIPSEL1_PIN+a))
-
-#define INVERT_BYTE(a) (a ^ 0xFF)
 
 // First byte
 #define PSB_SELECT      0x01
@@ -93,16 +91,14 @@ SBIT(CHIPSEL4_SIG, PORT1REG, CHIPSEL4_PIN);
 // the most recent bytes we fetched from the controller
 static __xdata uint8_t last_read_controller_bytes[GAMEPAD_BYTES];
 static __xdata uint8_t junk_return_data[16];
-
-static uint16_t incrementer = 0;
+static uint8_t connected_mask = 0; // Bitmask tracking which ports are currently active
 
 __code uint8_t enter_config[]={0x01,0x43,0x00,0x01,0x00};
 __code uint8_t set_mode[]={0x01,0x44,0x00,0x01,0x03,0x00,0x00,0x00,0x00};
 __code uint8_t exit_config[]={0x01,0x43,0x00,0x00,0x5A,0x5A,0x5A,0x5A,0x5A};
-//__code uint8_t type_read[]={0x01,0x45,0x00,0x5A,0x5A,0x5A,0x5A,0x5A,0x5A};
 
 __code uint8_t psxPollingCommand[9] = {
-	0x01, // Always 0x01 for controller
+    0x01, // Always 0x01 for controller
     0x42, // Controller poll command
     0x00,
     0x00, // Motor #1 strength
@@ -114,8 +110,8 @@ __code uint8_t psxPollingCommand[9] = {
 };
 
 typedef struct controllerFlags {
-    unsigned dualShockMode   : 4; // Don't know if we need this yet...
-    unsigned multitap_mode   : 1; // TODO, maybe.
+    unsigned dualShockMode   : 4;
+    unsigned multitap_mode   : 1;
     unsigned live_autodetect : 1;
 } controllerFlags;
 
@@ -132,32 +128,35 @@ void enableLiveAutodetect(void)
     ctrlFlags.live_autodetect = 1;
 }
 #endif
+
 static void autoDetectPSXMultiTap(void)
 {
-// TODO
+    // Reserved for future multitap support
 }
 
 void fourplaySetAnalogMode(uint8_t port);
 
 void fourplayInit(void)
 {
-	// It just so happens that all of our port 3 pins are push/pull outputs, and all of our port 1 pins are inputs w/ pull-ups...
-    P3_MOD_OC = P3_MOD_OC & ~((1<<LED_PIN1) | (1<<CMD_PIN) | (1<<CLOCK_PIN)); // 0 = push/pull, 1 = open-drain
-    P3_MOD_OC = P3_MOD_OC | (1<<DATA_PIN); // 0 = push/pull, 1 = open-drain (DATA is the only open-drain one)
-    P3_DIR_PU = P3_DIR_PU | (1<<LED_PIN1) | (1<<DATA_PIN) | (1<<CMD_PIN) | (1<<CLOCK_PIN); // 1 = output, 0 = input (if push-pull)
-    P1_MOD_OC = P1_MOD_OC | (1<<ACK_PIN); // Make ACK open-drain, and chip selects push/pull.
-    P1_DIR_PU = P1_DIR_PU | (1<<ACK_PIN) | (1<<CHIPSEL1_PIN) | (1<<CHIPSEL2_PIN) | (1<<CHIPSEL3_PIN) | (1<<CHIPSEL4_PIN); // pull-up enable for ACK, output mode for chip selects.
+    // It just so happens that all of our port 3 pins are push/pull outputs, and all of our port 1 pins are inputs w/ pull-ups...
+    P3_MOD_OC = P3_MOD_OC & ~((1<<LED_PIN1) | (1<<CMD_PIN) | (1<<CLOCK_PIN)); // push/pull outputs
+    P3_MOD_OC = P3_MOD_OC | (1<<DATA_PIN); // DATA open-drain w/ pull-up
+    P3_DIR_PU = P3_DIR_PU | (1<<LED_PIN1) | (1<<DATA_PIN) | (1<<CMD_PIN) | (1<<CLOCK_PIN);
+    P1_MOD_OC = P1_MOD_OC | (1<<ACK_PIN); // ACK open-drain w/ pull-up
+    P1_MOD_OC = P1_MOD_OC & ~((1<<CHIPSEL1_PIN) | (1<<CHIPSEL2_PIN) | (1<<CHIPSEL3_PIN) | (1<<CHIPSEL4_PIN)); // CS push/pull
+    P1_DIR_PU = P1_DIR_PU | (1<<ACK_PIN) | (1<<CHIPSEL1_PIN) | (1<<CHIPSEL2_PIN) | (1<<CHIPSEL3_PIN) | (1<<CHIPSEL4_PIN);
 
-    // clock is normally high
+    // Deassert all chip selects and set clock idle high
+    P1 |= (1<<CHIPSEL1_PIN) | (1<<CHIPSEL2_PIN) | (1<<CHIPSEL3_PIN) | (1<<CHIPSEL4_PIN);
     PSX_CLOCK_HIGH();
+    PSX_CMD_HIGH();
 
+    connected_mask = 0;
     ctrlFlags.dualShockMode = 0;
-    if (ctrlFlags.live_autodetect == 0)
+
+    for (int i = 0; i < NUM_GAMEPADS; i++)
     {
-        for (int i = 0; i < NUM_GAMEPADS; i++)
-        {
-            fourplaySetAnalogMode(i);
-        }
+        fourplaySetAnalogMode(i);
     }
     fourplayUpdate();
     autoDetectPSXMultiTap();
@@ -165,7 +164,7 @@ void fourplayInit(void)
 
 uint8_t fourplayCmdByte(uint8_t cmdByteOut)
 {
-    uint8_t tmpByteIn = 0; // Not sure we need this...
+    uint8_t tmpByteIn = 0;
     for (uint8_t bitNum = 0; bitNum < 8; bitNum++)
     {
         PSX_CLOCK_LOW();
@@ -181,9 +180,9 @@ uint8_t fourplayCmdByte(uint8_t cmdByteOut)
     return tmpByteIn;
 }
 
-uint8_t fourplayWaitAck()
+uint8_t fourplayWaitAck(void)
 {
-    uint8_t ackWait = 100; // Timeout after approximately 100us.
+    uint8_t ackWait = 100; // Timeout after approximately 100us
     while (ackWait)
     {
         ackWait--;
@@ -194,7 +193,7 @@ uint8_t fourplayWaitAck()
                 ackWait--;
                 _delay_us(1);
             }
-            return 1; // Received an ACK, and now moving on with life.
+            return 1;
         }
         _delay_us(1);
     }
@@ -211,7 +210,9 @@ void fourplayCmd(uint8_t* cmd, uint8_t* resp, uint8_t len, uint8_t ackByteNum)
         {
             if (!fourplayWaitAck())
             {
-                //tmpByteIn = 0;
+                // Pad did not ACK; abort remaining bytes early if disconnected
+                resp[byteNum] = tmpByteIn;
+                return;
             }
         }
         resp[byteNum] = tmpByteIn;
@@ -220,56 +221,74 @@ void fourplayCmd(uint8_t* cmd, uint8_t* resp, uint8_t len, uint8_t ackByteNum)
 
 void fourplaySetAnalogMode(uint8_t port)
 {
-  SET_CHIP_SEL_LOW(port);
-  fourplayCmd(enter_config, junk_return_data, sizeof(enter_config), sizeof(enter_config)-1);
-  SET_CHIP_SEL_HIGH(port);
-  _delay_us(10);
-  SET_CHIP_SEL_LOW(port);
-  fourplayCmd(set_mode, junk_return_data, sizeof(set_mode), sizeof(set_mode)-1);
-  SET_CHIP_SEL_HIGH(port);
-  _delay_us(10);
-  SET_CHIP_SEL_LOW(port);
-  fourplayCmd(exit_config, junk_return_data, sizeof(exit_config), sizeof(exit_config)-1);
-  SET_CHIP_SEL_HIGH(port);
+    SET_CHIP_SEL_LOW(port);
+    _delay_us(4);
+    fourplayCmd(enter_config, junk_return_data, sizeof(enter_config), sizeof(enter_config)-1);
+    SET_CHIP_SEL_HIGH(port);
+    _delay_us(12);
+
+    SET_CHIP_SEL_LOW(port);
+    _delay_us(4);
+    fourplayCmd(set_mode, junk_return_data, sizeof(set_mode), sizeof(set_mode)-1);
+    SET_CHIP_SEL_HIGH(port);
+    _delay_us(12);
+
+    SET_CHIP_SEL_LOW(port);
+    _delay_us(4);
+    fourplayCmd(exit_config, junk_return_data, sizeof(exit_config), sizeof(exit_config)-1);
+    SET_CHIP_SEL_HIGH(port);
+    _delay_us(12);
 }
 
 void fourplayUpdate(void)
 {
-    int i;
+    uint8_t i;
     uint8_t controllerOffset;
     uint8_t controllerType = 0;
+    uint8_t portBit;
+
     for (i = 0; i < NUM_GAMEPADS; i++)
     {
-        if (ctrlFlags.live_autodetect)
+        portBit = (1 << i);
+        controllerOffset = NUM_READ_BYTES_PER_GAMEPAD * i;
+
+        // If hot-plug autodetect is enabled and this port was previously disconnected,
+        // configure analog mode once upon connection rather than every poll loop.
+        if (ctrlFlags.live_autodetect && !(connected_mask & portBit))
         {
             fourplaySetAnalogMode(i);
         }
-        controllerOffset = NUM_READ_BYTES_PER_GAMEPAD*i;
+
         SET_CHIP_SEL_LOW(i);
+        _delay_us(4);
         fourplayCmd(psxPollingCommand, &last_read_controller_bytes[controllerOffset], 3, 3);
         controllerType = last_read_controller_bytes[controllerOffset+1];
+
         if ((controllerType == 0xFF) || ((controllerType & 0x40) != 0x40))
-        { // No controller connected, or unsupported type (e.g. NegCon)
+        {
+            // No controller connected or unsupported type
+            connected_mask &= ~portBit;
             memset(&last_read_controller_bytes[controllerOffset], 0xFF, 5);
             memset(&last_read_controller_bytes[controllerOffset+5], 0x7F, 4);
         }
         else
         {
+            connected_mask |= portBit;
             if (controllerType & 0x10)
             {
                 fourplayCmd(&psxPollingCommand[3], &last_read_controller_bytes[controllerOffset+3], 6, 5);
                 if (controllerType == 0x79)
                 {
-                    for (int j = 0; j < 10; j++)
+                    for (uint8_t j = 0; j < 10; j++)
                     {
-                        fourplayWaitAck();
+                        if (!fourplayWaitAck()) break;
                         fourplayCmdByte(0);
                     }
-                    // Get L2 and R2, and store them into two bytes that aren't otherwise very useful.
-                    fourplayWaitAck();
-                    last_read_controller_bytes[0] = fourplayCmdByte(0); // L2
-                    fourplayWaitAck();
-                    last_read_controller_bytes[2] = fourplayCmdByte(0); // R2
+                    // FIXED: Store L2 and R2 into THIS controller's offset instead of hardcoded [0] and [2]
+                    if (fourplayWaitAck())
+                        last_read_controller_bytes[controllerOffset] = fourplayCmdByte(0); // L2
+                    if (fourplayWaitAck())
+                        last_read_controller_bytes[controllerOffset+2] = fourplayCmdByte(0); // R2
                 }
             }
             else
@@ -279,6 +298,7 @@ void fourplayUpdate(void)
             }
         }
         SET_CHIP_SEL_HIGH(i);
+        _delay_us(10); // Allow shared open-collector DATA/ACK lines to settle before next CS
     }
 }
 
@@ -292,11 +312,10 @@ unsigned char psxGetX(unsigned char byte1)
 unsigned char psxGetY(unsigned char byte1)
 {
     if ((byte1 & PSB_PAD_DOWN) == 0) { return 255; }
-    if ((byte1 & PSB_PAD_UP) == 0)   { return 0; }
+    if ((byte1 & PSB_PAD_UP) == 0)   { return 0;   }
     return 128;
 }
 
-// Maps the buttons to the Xbox 360 mapping, as it's the de-facto controller mapping in many games
 unsigned char psxGetButtonByte1(unsigned char bytes[2])
 {
     unsigned char retVal;
@@ -323,39 +342,33 @@ unsigned char psxGetButtonByte2(unsigned char bytes[2])
 
 char fourplayBuildReport(unsigned char *reportBuffer, unsigned char id)
 {
-	int idx, offset;
+    int idx, offset;
 
-	if ((id == 0) || id > 4)
-		return 0;
+    if ((id == 0) || id > 4)
+        return 0;
 
-	idx = id - 1;
-	if (reportBuffer != NULL)
-	{
-        // Don't need to set this each time -- it's already set in main()
-		//reportBuffer[0]=id;
-        offset = (idx*NUM_READ_BYTES_PER_GAMEPAD);
-		reportBuffer[1]=psxGetX(last_read_controller_bytes[offset+3]);
-		reportBuffer[2]=psxGetY(last_read_controller_bytes[offset+3]);
-        reportBuffer[NUM_AXES+1]=psxGetButtonByte1(&last_read_controller_bytes[offset+3]);
+    idx = id - 1;
+    if (reportBuffer != NULL)
+    {
+        offset = (idx * NUM_READ_BYTES_PER_GAMEPAD);
+        reportBuffer[1] = psxGetX(last_read_controller_bytes[offset+3]);
+        reportBuffer[2] = psxGetY(last_read_controller_bytes[offset+3]);
+        reportBuffer[NUM_AXES+1] = psxGetButtonByte1(&last_read_controller_bytes[offset+3]);
         #if (NUM_BUTTONS > 8)
-        reportBuffer[NUM_AXES+2]=psxGetButtonByte2(&last_read_controller_bytes[offset+3]);
+        reportBuffer[NUM_AXES+2] = psxGetButtonByte2(&last_read_controller_bytes[offset+3]);
         #endif
-        #if (NUM_AXES >= 6)
-        // Use data for sticks and analog buttons
+        #if (NUM_AXES >= 6) // Use data for sticks and analog buttons
         if ((last_read_controller_bytes[offset+1] & 0xF0) == 0x70)
         {
-            // Left stick
-            reportBuffer[3] = last_read_controller_bytes[offset+7];
-            reportBuffer[4] = last_read_controller_bytes[offset+8];
-            // Right stick
-            reportBuffer[5] = last_read_controller_bytes[offset+5];
-            reportBuffer[6] = last_read_controller_bytes[offset+6];
+            reportBuffer[3] = last_read_controller_bytes[offset+7]; // Left X
+            reportBuffer[4] = last_read_controller_bytes[offset+8]; // Left Y
+            reportBuffer[5] = last_read_controller_bytes[offset+5]; // Right X
+            reportBuffer[6] = last_read_controller_bytes[offset+6]; // Right Y
             #if (NUM_AXES >= 8)
-            // Can use analog L2/R2
             if (last_read_controller_bytes[offset+1] == 0x79)
-            {
-                reportBuffer[7] = last_read_controller_bytes[offset];
-                reportBuffer[8] = last_read_controller_bytes[offset+2];
+            { // Can use analog L2/R2
+                reportBuffer[7] = last_read_controller_bytes[offset];   // L2 analog
+                reportBuffer[8] = last_read_controller_bytes[offset+2]; // R2 analog
             }
             else
             {
@@ -370,8 +383,12 @@ char fourplayBuildReport(unsigned char *reportBuffer, unsigned char id)
             reportBuffer[4] = 0x7F;
             reportBuffer[5] = 0x7F;
             reportBuffer[6] = 0x7F;
+            #if (NUM_AXES >= 8)
+            reportBuffer[7] = 0;
+            reportBuffer[8] = 0;
+            #endif
         }
         #endif
-	}
-	return GAMEPAD_XMIT_DATA_LEN;
+    }
+    return GAMEPAD_XMIT_DATA_LEN;
 }
